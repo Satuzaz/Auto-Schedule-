@@ -95,6 +95,24 @@ legend { margin-bottom: 6px; }
 .pill:hover { border-color: #8cad94; }
 .pill[aria-pressed="true"] { color: #fff; background: var(--green); border-color: var(--green); }
 .days .pill[aria-pressed="true"] { color: #813f2d; background: #f9e8df; border-color: #e8b5a6; }
+.time-filter { border: 1px solid var(--line); background: #f8faf6; padding: 8px; border-radius: 9px; margin: 0 0 14px; }
+.time-filter summary { display: flex; align-items: center; gap: 7px; font-size: .89rem; list-style: none; cursor: pointer; }
+.time-filter summary::-webkit-details-marker { display: none; }
+.time-filter summary::after { content: ''; width: 7px; height: 7px; margin-inline: auto 3px; border-right: 1.6px solid var(--green-dark); border-bottom: 1.6px solid var(--green-dark); transform: rotate(45deg) translateY(-2px); }
+.time-filter summary:has(.counter:not([hidden]))::after { margin-inline-start: 1px; }
+.time-filter[open] summary::after { transform: rotate(225deg) translateY(-2px); }
+.time-filter summary svg { width: 16px; height: 16px; color: var(--green-dark); }
+.time-filter .time-help { margin: 8px 0; color: var(--muted); font-size: .82rem; }
+.time-fields { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 5px; align-items: end; }
+.time-fields label { display: grid; gap: 3px; min-width: 0; font-size: .81rem; }
+.time-fields label:first-child,.time-fields button { grid-column: 1 / -1; }
+.time-fields input,.time-fields select { width: 100%; }
+.time-fields .button { min-height: 33px; font-size: .85rem; padding: 5px 8px; }
+#timeBlockError { font-size: .8rem; margin-top: 5px; }
+.time-blocks { margin: 8px 0 0; padding: 0; display: grid; gap: 4px; list-style: none; }
+.time-blocks li { display: flex; justify-content: space-between; align-items: center; gap: 6px; padding: 3px 4px 3px 7px; border-radius: 6px; background: #eeeae2; font-size: .8rem; }
+.time-blocks button { min-height: 26px; border-radius: 5px; padding: 3px 5px; }
+.time-blocks button svg { width: 14px; height: 14px; }
 .sort-row { display: grid; grid-template-columns: auto minmax(0,1fr); gap: 9px; align-items: center; margin-bottom: 14px; }
 select,input:not([type=checkbox]) { min-width: 0; border: 1px solid var(--line); color: var(--ink); border-radius: 9px; background: var(--paper); padding: 7px 9px; }
 select { min-height: 37px; font-size: .89rem; }
@@ -173,6 +191,8 @@ select { min-height: 37px; font-size: .89rem; }
 .col-head.off { color: #748478; font-weight: 500; }
 .col-body { position: relative; height: var(--grid-height); background: repeating-linear-gradient(to bottom, transparent 0 calc(var(--hour-height) - 1px), #e8ede6 calc(var(--hour-height) - 1px) var(--hour-height)); }
 .col-body.off { background-color: #f7f9f5; }
+.time-reservation { position: absolute; inset-inline: 4px; top: var(--top); height: var(--duration); border-left: 2px solid #81745f; border-radius: 5px; overflow: hidden; padding: 2px 5px; color: #4e4638; background: repeating-linear-gradient(135deg,#f3efe8 0 5px,#e8e0d2 5px 8px); font-size: .72rem; line-height: 1.2; }
+.time-reservation.compact { padding: 0; text-indent: -9999px; }
 .clock-face { color: #63766b; }
 .grid-time { position: absolute; inset-inline: 0 6px; text-align: right; transform: translateY(-50%); font: 500 .73rem/1 system-ui,sans-serif; }
 .grid-time:first-child { transform: translateY(3px); }
@@ -283,6 +303,18 @@ dialog>p { color: var(--muted); margin: 10px 0 13px; }
       <section class="panel settings-panel">
         <div class="section-title"><span class="section-icon" data-icon="sliders"></span><h2>เงื่อนไขการจัดตาราง</h2><button class="text-button reset" id="reset">ล้างตัวกรอง</button></div>
         <fieldset><legend>วันที่อยากเว้น</legend><div class="days" id="offDays"></div></fieldset>
+        <details id="timeFilter" class="time-filter">
+          <summary><span data-icon="lock"></span><strong>ล็อกช่วงเวลา</strong><span id="timeBlockCount" class="counter" hidden></span></summary>
+          <p class="time-help">กันช่วงที่ไม่สะดวกเรียน เลือกวันหรือใช้เวลาเดียวกันทุกวันได้</p>
+          <form id="timeBlockForm" class="time-fields">
+            <label>วัน<select id="timeBlockDay"></select></label>
+            <label>ตั้งแต่<input id="timeBlockStart" type="time" value="12:00" required></label>
+            <label>ถึง<input id="timeBlockEnd" type="time" value="13:00" required></label>
+            <button class="button" type="submit">เพิ่มช่วงที่ล็อก</button>
+          </form>
+          <p id="timeBlockError" class="error" role="alert"></p>
+          <ul id="timeBlockList" class="time-blocks" aria-label="ช่วงเวลาที่ล็อก" hidden></ul>
+        </details>
         <fieldset><legend>จำนวนวันเรียน</legend><div class="segments" id="targetDays"></div></fieldset>
         <div class="sort-row"><label for="sort">เรียงผลตาม</label><select id="sort"><option value="days">วันเรียนน้อยที่สุด</option><option value="gaps">เวลาว่างระหว่างคาบน้อยที่สุด</option><option value="late">เวลาเลิกเรียนเร็วที่สุด</option></select></div>
         <button id="generate" class="button primary wide"><span data-icon="spark"></span> จัดตารางเรียน</button>
@@ -640,6 +672,11 @@ function overlaps(a, b) {
   return a.day === b.day && a.start < b.end && b.start < a.end;
 }
 
+function timeIsBlocked(meeting, blocks) {
+  return blocks.some(block => (block.day === -1 || block.day === meeting.day) &&
+    block.start < meeting.end && meeting.start < block.end);
+}
+
 function compareLists(a, b) {
   for (let index = 0; index < a.length; index++) {
     if (a[index] !== b[index]) return a[index] - b[index];
@@ -677,7 +714,7 @@ function measure(choices, dayCount, sort) {
 }
 
 function findSchedules(courses, preferences, budget = 200000) {
-  const { off, target, sort, locks, sectionAllowed = () => true, excludedTeachers = new Set(), teacherKey = name => name } = preferences;
+  const { off, target, sort, locks, blockedTimes = [], sectionAllowed = () => true, excludedTeachers = new Set(), teacherKey = name => name } = preferences;
   const options = courses.map(course => {
     const { teacher, section } = locks[course.code] || {};
     const sections = course.sections.filter(candidate =>
@@ -689,6 +726,7 @@ function findSchedules(courses, preferences, budget = 200000) {
           ? !meeting.teachers.some(teacher => excludedTeachers.has(teacherKey(teacher)))
           : !excludedTeachers.has(UNKNOWN_TEACHER)) &&
         !off.includes(meeting.day) &&
+        !timeIsBlocked(meeting, blockedTimes) &&
         !candidate.meetings.slice(0, index).some(prior => overlaps(meeting, prior))
       )
     ).map(section => ({
@@ -1485,6 +1523,7 @@ const ICONS = {
   search: '<circle cx="10.5" cy="10.5" r="5.5"/><path d="m15 15 4 4"/>',
   print: '<path d="M7 8V3h10v5M7 17H4a1 1 0 0 1-1-1v-5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2v5a1 1 0 0 1-1 1h-3"/><path d="M7 14h10v7H7zm10-2h1"/>',
   person: '<circle cx="12" cy="8" r="3.5"/><path d="M5 20v-1a7 7 0 0 1 14 0v1"/>',
+  lock: '<rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 5v2"/>',
   close: '<path d="m6 6 12 12M18 6 6 18"/>',
 };
 
@@ -1525,6 +1564,7 @@ const preferences = {
   off: Array.isArray(saved.off) ? saved.off.filter(day => Number.isInteger(day) && day >= 0 && day <= 6) : [],
   target: [4, 5].includes(saved.target) ? saved.target : 0,
   sort: ["days", "gaps", "late"].includes(saved.sort) ? saved.sort : "days",
+  blockedTimes: Array.isArray(saved.blockedTimes) ? saved.blockedTimes.filter(validTimeBlock) : [],
 };
 const openCourseDetails = new Set();
 let result = null;
@@ -1569,6 +1609,66 @@ function formatDuration(minutes) {
   return [hours && `${hours} ชม.`, rest && `${rest} นาที`].filter(Boolean).join(" ");
 }
 
+function validTimeBlock(block) {
+  return block && Number.isInteger(block.day) && block.day >= -1 && block.day < DAY_NAMES.length &&
+    Number.isInteger(block.start) && Number.isInteger(block.end) &&
+    block.start >= 0 && block.start < block.end && block.end <= 1440;
+}
+
+function timeBlockLabel(block) {
+  const day = block.day === -1 ? "ทุกวัน" : DAY_NAMES[block.day];
+  return `${day} ${formatTime(block.start)}–${formatTime(block.end)}`;
+}
+
+function paintTimeBlocks() {
+  const blocks = preferences.blockedTimes;
+  $("timeBlockCount").hidden = !blocks.length;
+  $("timeBlockCount").textContent = `${blocks.length} ช่วง`;
+  $("timeBlockList").hidden = !blocks.length;
+  $("timeBlockList").innerHTML = blocks.map((block, index) => {
+    const label = timeBlockLabel(block);
+    return `<li><span>${label}</span><button type="button" class="button" data-remove-time="${index}" aria-label="ปลดล็อก ${label}">${icon("close")}</button></li>`;
+  }).join("");
+}
+
+function bindTimeBlocks() {
+  $("timeBlockDay").innerHTML = option("-1", "ทุกวัน", "-1") +
+    DAY_NAMES.map((day, index) => option(String(index), day)).join("");
+  $("timeBlockForm").addEventListener("input", () => { $("timeBlockError").textContent = ""; });
+  $("timeBlockForm").addEventListener("submit", event => {
+    event.preventDefault();
+    const block = {
+      day: Number($("timeBlockDay").value),
+      start: toMinutes($("timeBlockStart").value),
+      end: toMinutes($("timeBlockEnd").value),
+    };
+    if (!validTimeBlock(block)) {
+      $("timeBlockError").textContent = "กรอกเวลาเริ่มและเวลาสิ้นสุด โดยเวลาเริ่มต้องมาก่อน";
+      return;
+    }
+    if (preferences.blockedTimes.some(item =>
+      item.day === block.day && item.start === block.start && item.end === block.end)) {
+      $("timeBlockError").textContent = "ล็อกช่วงนี้ไว้แล้ว";
+      return;
+    }
+    $("timeBlockError").textContent = "";
+    preferences.blockedTimes.push(block);
+    preferences.blockedTimes.sort((a, b) => a.day - b.day || a.start - b.start || a.end - b.end);
+    paintTimeBlocks();
+    calculate();
+  });
+  $("timeBlockList").addEventListener("click", event => {
+    const button = event.target.closest("button[data-remove-time]");
+    if (!button) return;
+    const index = Number(button.dataset.removeTime);
+    preferences.blockedTimes.splice(index, 1);
+    paintTimeBlocks();
+    const next = $("timeBlockList").querySelector(`[data-remove-time="${index}"]`);
+    (next || $("timeBlockForm").querySelector("button")).focus();
+    calculate();
+  });
+}
+
 function paintFilters() {
   for (const button of $("offDays").querySelectorAll("button")) {
     button.setAttribute("aria-pressed", preferences.off.includes(Number(button.dataset.day)));
@@ -1577,6 +1677,7 @@ function paintFilters() {
     button.setAttribute("aria-pressed", Number(button.dataset.target) === preferences.target);
   }
   $("sort").value = preferences.sort;
+  paintTimeBlocks();
 }
 
 function paintCatalog() {
@@ -1704,6 +1805,7 @@ function paintResults() {
     const actions = [
       preferences.target && '<button class="button" data-action="unset-target">ยกเลิกเงื่อนไขจำนวนวัน</button>',
       preferences.off.length && '<button class="button" data-action="unset-off">อนุญาตให้เรียนทุกวัน</button>',
+      preferences.blockedTimes.length && '<button class="button" data-action="unset-time">ปลดล็อกช่วงเวลาทั้งหมด</button>',
       teacherExcluded().size && '<a class="button" href="#teachers">แก้ตัวกรองอาจารย์</a>',
       courses.some(course => {
         const lock = choice().locks[course.code];
@@ -1742,7 +1844,8 @@ function paintSchedule(schedule) {
   );
   const min = Math.min(480, Math.floor(Math.min(...allMeetings.map(item => item.meeting.start)) / 60) * 60);
   const max = Math.max(1020, Math.ceil(Math.max(...allMeetings.map(item => item.meeting.end)) / 60) * 60);
-  const dayCount = Math.max(5, ...allMeetings.map(item => item.meeting.day + 1));
+  const dayCount = Math.max(5, ...allMeetings.map(item => item.meeting.day + 1),
+    ...preferences.blockedTimes.map(block => block.day + 1));
   const hourHeight = Math.max(30, Math.min(48, Math.floor(560 / ((max - min) / 60))));
   const pixels = time => `${(time - min) * hourHeight / 60}px`;
   const times = Array.from({ length: (max - min) / 60 }, (_, index) => min + index * 60);
@@ -1751,6 +1854,13 @@ function paintSchedule(schedule) {
   const columns = DAY_NAMES.slice(0, dayCount).map((name, day) => {
     const meetings = allMeetings.filter(item => item.meeting.day === day);
     const off = !meetings.length ? " off" : "";
+    const reservations = preferences.blockedTimes.filter(block =>
+      (block.day === -1 || block.day === day) && block.start < max && min < block.end,
+    ).map(block => {
+      const start = Math.max(min, block.start);
+      const duration = (Math.min(max, block.end) - start) * hourHeight / 60;
+      return `<div class="time-reservation${duration < 17 ? " compact" : ""}" title="ล็อก ${timeBlockLabel(block)}" style="--top:${pixels(start)};--duration:${duration}px">ล็อกเวลา</div>`;
+    }).join("");
     const cards = meetings.map(({ course, section, meeting, courseIndex, index }) => {
       const duration = (meeting.end - meeting.start) * hourHeight / 60;
       const time = `${formatTime(meeting.start)}–${formatTime(meeting.end)}`;
@@ -1758,7 +1868,7 @@ function paintSchedule(schedule) {
       return `<button class="class-card${duration < 50 ? " compact" : ""}" data-detail="${courseIndex}:${index}" title="${safe(label)}" aria-label="${safe(label)}" style="${colorFor(course)};--top:${pixels(meeting.start)};--duration:${Math.max(1, duration - 1)}px">
         <small class="class-time">${time}</small><strong>${safe(course.title)}</strong><small>Sec ${safe(section.id)}${meeting.type === "lab" ? " · แล็บ" : ""}${meeting.room ? ` · ${safe(meeting.room)}` : ""}</small></button>`;
     }).join("");
-    return `<div class="col"><div class="col-head${off}">${name}</div><div class="col-body${off}">${cards}</div></div>`;
+    return `<div class="col"><div class="col-head${off}">${name}</div><div class="col-body${off}">${reservations}${cards}</div></div>`;
   }).join("");
   const catalog = catalogInUse();
   const title = `ตารางเรียนรายสัปดาห์ · ${safe(catalog.term)}${catalog.archive ? " (ย้อนหลัง)" : ""}`;
@@ -1803,6 +1913,7 @@ function showDetails(detail) {
 
 function bind() {
   document.querySelectorAll("[data-icon]").forEach(element => { element.innerHTML = icon(element.dataset.icon); });
+  bindTimeBlocks();
   $("offDays").innerHTML = DAY_SHORT.map((name, day) =>
     `<button class="pill" data-day="${day}" aria-label="เว้นวัน${DAY_NAMES[day]}" aria-pressed="false">${name}</button>`,
   ).join("");
@@ -1829,7 +1940,8 @@ function bind() {
     calculate();
   });
   $("reset").addEventListener("click", () => {
-    Object.assign(preferences, { off: [], target: 0, sort: "days" });
+    Object.assign(preferences, { off: [], target: 0, sort: "days", blockedTimes: [] });
+    $("timeBlockError").textContent = "";
     choice().locks = {};
     delete choice().cohorts;
     delete choice().includeAll;
@@ -1905,6 +2017,7 @@ function bind() {
     } else if (button.dataset.action) {
       if (button.dataset.action === "unset-target") preferences.target = 0;
       if (button.dataset.action === "unset-off") preferences.off = [];
+      if (button.dataset.action === "unset-time") preferences.blockedTimes = [];
       if (button.dataset.action === "unset-locks") {
         choice().locks = {};
         paintCourses();
