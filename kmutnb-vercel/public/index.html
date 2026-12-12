@@ -232,6 +232,11 @@ dialog>p { color: var(--muted); margin: 10px 0 13px; }
 .sync-section+.sync-section { padding-top: 11px; border-top: 1px solid var(--line); }
 .sync-section h3 { font-size: 1rem; }
 .sync-section p { color: var(--muted); font-size: .9rem; }
+details.sync-section summary { cursor: pointer; color: var(--green-dark); font-size: .91rem; font-weight: 700; }
+details.sync-section[open] summary { margin-bottom: 7px; }
+.reg-fields { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: 7px; }
+.reg-fields label { display: grid; gap: 4px; align-content: start; min-width: 0; font-size: .86rem; font-weight: 700; }
+.reg-codes,.reg-actions { grid-column: 1 / -1; }
 .sync-controls,.sync-preview { display: grid; gap: 8px; }
 .sync-row { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; }
 .sync-row input:not([type=file]),.sync-row select { flex: 1 1 130px; }
@@ -372,8 +377,20 @@ dialog>p { color: var(--muted); margin: 10px 0 13px; }
 </dialog>
 <dialog id="syncDialog" aria-labelledby="syncTitle">
   <div class="modal-head"><h2 id="syncTitle">เพิ่มขบวนวิชาเทอมใหม่</h2><form method="dialog"><button class="button icon-button" value="cancel" aria-label="ปิด" data-icon="close"></button></form></div>
-  <section class="sync-section" aria-labelledby="liveHeading">
-    <h3 id="liveHeading">ดึงจากเว็บ CS KMUTNB</h3>
+  <section class="sync-section" aria-labelledby="regHeading">
+    <h3 id="regHeading">ดึงจาก KMUTNB REG</h3>
+    <form id="regForm" class="reg-fields">
+      <label>ปีการศึกษา<input id="regYear" type="number" min="2555" max="2599" step="1" required></label>
+      <label>ภาคเรียน<select id="regTerm"><option value="1">1</option><option value="2">2</option><option value="3">ฤดูร้อน</option></select></label>
+      <label class="reg-codes">รหัสวิชา<input id="regCodes" type="text" placeholder="เว้นว่างเพื่อดึงทุกวิชาในภาค CS" maxlength="100"></label>
+      <div class="sync-row reg-actions">
+        <button class="button primary" type="submit">ดึงรายวิชาจาก REG</button>
+        <a class="text-link" href="https://reg.kmutnb.ac.th/registrar/classinfo" target="_blank" rel="noopener">เปิดเว็บ REG</a>
+      </div>
+    </form>
+  </section>
+  <details class="sync-section" id="departmentSync">
+    <summary>ค้นหา PDF จากเว็บ CS KMUTNB</summary>
     <p id="localHelp" hidden>เปิดแอปด้วยไฟล์ <strong>open-schedule.cmd</strong> ในโฟลเดอร์เดียวกัน เพื่อเปิดใช้การดึงจากเว็บอัตโนมัติ</p>
     <div id="syncControls" class="sync-controls" hidden>
       <div class="sync-row"><button id="findLatest" class="button">ค้นหาเทอมล่าสุด</button><a class="text-link" href="https://cs.kmutnb.ac.th/course.jsp" target="_blank" rel="noopener">เปิดเว็บภาควิชา</a></div>
@@ -386,7 +403,7 @@ dialog>p { color: var(--muted); margin: 10px 0 13px; }
         <button class="button primary" id="loadSource">ดึงรายวิชา</button>
       </div>
     </div>
-  </section>
+  </details>
   <section class="sync-section" aria-labelledby="localHeading">
     <h3 id="localHeading">นำเข้าจากไฟล์</h3>
     <div class="sync-row"><a class="text-link" href="https://cs.kmutnb.ac.th/course.jsp" target="_blank" rel="noopener">ดาวน์โหลด PDF จากเว็บภาควิชา</a></div>
@@ -1056,6 +1073,151 @@ async function parseDepartmentPdf(pdf, source = {}) {
   return { catalogs, missed };
 }
 
+const REG_PAGE = "https://reg.kmutnb.ac.th/registrar/classinfo";
+const REG_API = "https://reg.kmutnb.ac.th/regapiweb1/api/th";
+const REG_DAYS = {
+  "จ": 0, "อ": 1, "พ": 2, "พฤ": 3, "ศ": 4, "ส": 5, "อา": 6,
+  M: 0, T: 1, W: 2, TH: 3, F: 4, SA: 5, SU: 6,
+};
+
+function cleanRegText(value) {
+  return typeof value === "string" ? value.replace(/&nbsp;|\u00a0/gi, " ").trim() : "";
+}
+
+function regMeetings(row) {
+  const teachers = Array.isArray(row.instructor)
+    ? [...new Set(row.instructor.map(person =>
+      [cleanRegText(person.officername), cleanRegText(person.officersurname)].filter(Boolean).join(" "),
+    ).filter(Boolean))]
+    : [];
+  const fallbackTeacher = cleanRegText(row.classinstructorname);
+  if (!teachers.length && fallbackTeacher) teachers.push(fallbackTeacher);
+  const lines = cleanRegText(row.classtime).split(/<br\s*\/?>|\r?\n/gi).map(cleanRegText).filter(Boolean);
+  const meetings = [];
+  for (const line of lines) {
+    if (/^ห้อง(\s|$)/u.test(line) && meetings.length) {
+      meetings.at(-1).room = line.replace(/^ห้อง\s*/u, "").replace(/^[-–]$/u, "");
+      continue;
+    }
+    const parts = line.match(/^([SL])\.\S+\s+(\S+)\s+(\d{1,2}:\d{2})\s*[-–]\s*(\d{1,2}:\d{2})$/iu);
+    if (!parts) return [];
+    const day = REG_DAYS[parts[2].replace(/\./g, "").toUpperCase()];
+    const start = toMinutes(parts[3]);
+    const end = toMinutes(parts[4]);
+    if (day === undefined || !(start >= 0 && end > start)) return [];
+    const meeting = { day, start, end, room: "", teachers, type: parts[1].toUpperCase() === "L" ? "lab" : "lecture" };
+    if (meetings.some(prior => overlaps(prior, meeting))) return [];
+    meetings.push(meeting);
+  }
+  return meetings;
+}
+
+function parseRegRows(rows, year, term) {
+  const courses = new Map();
+  let missed = 0;
+  for (const row of rows) {
+    if ((row.acadyear != null && String(row.acadyear) !== year) ||
+        (row.semester != null && String(row.semester) !== term)) continue;
+    if (row.classstatus === "C" || /^ปิด/u.test(cleanRegText(row.classstatusdes))) continue;
+    const code = String(row.coursecode || "");
+    const id = cleanRegText(row.sectioncode);
+    const title = cleanRegText(row.coursenameeng) || cleanRegText(row.coursename);
+    const credits = Number(cleanRegText(row.courseunit).match(/^\d{1,2}/)?.[0]);
+    const meetings = regMeetings(row);
+    if (!/^\d{9}$/.test(code) || !id || !title || !Number.isInteger(credits) || !meetings.length) {
+      missed++;
+      continue;
+    }
+    if (!courses.has(code)) courses.set(code, { code, title, credits, sections: [] });
+    const course = courses.get(code);
+    const section = { id, meetings, cohorts: [] };
+    if (!course.sections.some(prior => sectionKey(course, prior) === sectionKey(course, section))) {
+      course.sections.push(section);
+    }
+  }
+  return { courses: [...courses.values()].sort((a, b) => a.code.localeCompare(b.code)), missed };
+}
+
+async function regJson(endpoint, token) {
+  const response = await fetch(REG_API + endpoint, {
+    headers: token ? { Authorization: "Bearer " + token } : {},
+    signal: AbortSignal.timeout(14000),
+    credentials: "omit",
+    cache: "no-store",
+  });
+  if (!response.ok) {
+    if (response.status === 404 && token) return null;
+    throw new Error("REG ตอบกลับด้วยรหัส " + response.status);
+  }
+  return response.json();
+}
+
+async function decodeRegPayload(payload) {
+  if (!payload) return [];
+  if (typeof payload.result !== "string") throw new Error("รูปแบบข้อมูลจาก REG เปลี่ยนไป");
+  const bytes = Uint8Array.from(atob(payload.result), char => char.charCodeAt(0));
+  const stream = new Blob([bytes]).stream().pipeThrough(new DecompressionStream("gzip"));
+  const rows = await new Response(stream).json();
+  if (!Array.isArray(rows)) throw new Error("REG ยังไม่ส่งรายการรายวิชากลับมา");
+  return rows;
+}
+
+async function fetchRegCatalog(year, term, codes) {
+  const grant = await regJson("/Validate/tokenservice");
+  if (!grant || typeof grant.token !== "string" || !grant.token) throw new Error("REG ยังไม่เปิดการค้นหาแบบผู้เยี่ยมชม");
+  const queries = codes.length ? codes : ["-"];
+  const scope = codes.length ? ["00", "00"] : ["04", "406"];
+  const rows = [];
+  for (let index = 0; index < queries.length; index += 3) {
+    const batch = await Promise.all(queries.slice(index, index + 3).map(async code => {
+      const path = [year, term, "10", "-", "61", ...scope, code, "-", "-", "0"].join("/");
+      return decodeRegPayload(await regJson("/Classinfo/Classinfo/" + path, grant.token));
+    }));
+    rows.push(...batch.flat());
+  }
+  return parseRegRows(rows, year, term);
+}
+
+function bindRegSearch() {
+  const parts = new Intl.DateTimeFormat("en-US", { timeZone: "Asia/Bangkok", year: "numeric", month: "numeric" })
+    .formatToParts(new Date());
+  const month = Number(parts.find(part => part.type === "month").value);
+  const year = Number(parts.find(part => part.type === "year").value);
+  $("regYear").value = String(year + 543 - (month <= 6 ? 1 : 0));
+  $("regTerm").value = month <= 3 || month >= 11 ? "2" : month <= 6 ? "3" : "1";
+  $("regForm").addEventListener("submit", event => {
+    event.preventDefault();
+    const year = $("regYear").value;
+    const term = $("regTerm").value;
+    const codes = [...new Set($("regCodes").value.split(/[\s,]+/).filter(Boolean))].sort();
+    syncOperation("กำลังค้นรายวิชาจาก REG…", async () => {
+      if (!/^25\d{2}$/.test(year) || year < "2555" || !["1", "2", "3"].includes(term)) throw new Error("ตรวจปีการศึกษาและภาคเรียน");
+      if (codes.length > 8 || codes.some(code => !/^\d{9}$/.test(code))) throw new Error("ใส่รหัสวิชา 9 หลักได้สูงสุด 8 วิชา คั่นด้วยเว้นวรรค");
+      let result;
+      try {
+        result = await fetchRegCatalog(year, term, codes);
+      } catch (error) {
+        throw new Error("ดึงจาก REG ไม่สำเร็จ · " + (error.message || "ลองอีกครั้ง") + " หรือเลือกไฟล์ PDF ที่มี");
+      }
+      const { courses, missed } = result;
+      if (!courses.length) throw new Error(missed ? "REG ส่งข้อมูลมา แต่ยังอ่านเวลาเรียนไม่ได้" : "ไม่พบวิชาที่มีเวลาเรียนสำหรับเงื่อนไขนี้");
+      const id = ["reg", year, term, codes.join("-") || "cs"].join("-");
+      const catalog = {
+        id, term: term + "/" + year, label: codes.length ? "REG · ตามรหัสที่ค้น" : "REG · ภาควิชา CS",
+        source: "reg", url: REG_PAGE, fetchedAt: Date.now(), courses, preselect: Boolean(codes.length), regCodes: codes,
+      };
+      const missingCodes = codes.filter(code => !courses.some(course => course.code === code));
+      const sections = courses.reduce((count, course) => count + course.sections.length, 0);
+      const notes = [
+        "พบ " + courses.length + " วิชา · " + sections + " เซกชัน",
+        missingCodes.length ? "ไม่พบเวลาเรียนของ " + missingCodes.join(", ") : "",
+        missed ? missed + " รายการมีเวลาเรียนที่อ่านไม่ได้" : "",
+      ].filter(Boolean).join(" · ");
+      showSyncPreview([catalog], notes);
+    });
+  });
+}
+
 const DEPARTMENT = "https://cs.kmutnb.ac.th";
 const TERM_PATH = /^\/course_([1-3])_(25\d{2})\.jsp$/i;
 const PDF_PATH = /^\/upload\/([1-3])-(25\d{2})\/(csb?)\/([^/]+\.pdf)$/i;
@@ -1203,17 +1365,21 @@ async function readSchedulePdf(bytes, source) {
   try {
     const pdf = await task.promise;
     const { catalogs, missed } = await parseDepartmentPdf(pdf, source);
-    pendingCatalogs = catalogs;
-    $("previewGroup").innerHTML = catalogs.map((catalog, index) =>
-      option(index, `${catalog.term} · ${catalog.label} · ${catalog.courses.length} วิชา`, 0),
-    ).join("");
-    $("syncPreview").hidden = false;
-    setSyncStatus(missed
+    showSyncPreview(catalogs, missed
       ? `อ่าน PDF แล้ว มี ${missed} รายการหรือหน้าที่ต้องตรวจสอบกับไฟล์ต้นทางก่อนใช้ตาราง`
       : "อ่าน PDF แล้ว เลือกชุดข้อมูลที่จะเปิดและเพิ่มเข้าแอป");
   } finally {
     await task.destroy();
   }
+}
+
+function showSyncPreview(catalogs, message) {
+  pendingCatalogs = catalogs;
+  $("previewGroup").innerHTML = catalogs.map((catalog, index) =>
+    option(index, `${catalog.term} · ${catalog.label} · ${catalog.courses.length} วิชา`, 0),
+  ).join("");
+  $("syncPreview").hidden = false;
+  setSyncStatus(message);
 }
 
 function loadDepartmentPdf(source) {
@@ -1230,8 +1396,14 @@ function openSync() {
   if (hosted && !fromServer) $("localHelp").textContent = "เปิดแอปจาก URL ที่ Vercel ให้มา เพื่อค้นหาขบวนวิชาจากเว็บภาควิชา";
   $("localHelp").hidden = fromServer;
   $("syncControls").hidden = !fromServer;
+  const current = catalogInUse();
+  if (current.source === "reg" && Array.isArray(current.regCodes)) {
+    const [term, year] = current.term.split("/");
+    $("regYear").value = year;
+    $("regTerm").value = term;
+    $("regCodes").value = current.regCodes.join(" ");
+  }
   $("syncDialog").showModal();
-  if (fromServer && !syncFiles.length && !syncBusy && !pendingCatalogs.length) $("findLatest").click();
 }
 
 function savePreview(event) {
@@ -1243,6 +1415,9 @@ function savePreview(event) {
     if (index === -1) custom.push(catalog);
     else custom[index] = catalog;
     const old = storedChoices[catalog.id];
+    if (!old && catalog.preselect) {
+      storedChoices[catalog.id] = { selected: catalog.courses.map(course => course.code), locks: {} };
+    }
     if (!old) continue;
     old.selected = old.selected.filter(code => catalog.courses.some(course => course.code === code));
     for (const code of Object.keys(old.locks)) {
@@ -1268,6 +1443,7 @@ function savePreview(event) {
 }
 
 function bindSync() {
+  bindRegSearch();
   $("openSync").addEventListener("click", openSync);
   $("openSyncFromCourses").addEventListener("click", openSync);
   $("findLatest").addEventListener("click", () => syncOperation("กำลังค้นหาขบวนวิชาล่าสุด…", () =>
@@ -1340,10 +1516,10 @@ function refreshPlan() {
   for (const item of sources) {
     if (item.url && (plan.all || item.courses.some(course => course.sections.some(section =>
       withCohorts(item, section).flat().some(group => plan.groups.includes(group)),
-    )))) urls.set(item.url, item.group === "bilingual" ? "CSB" : "CS");
+    )))) urls.set(item.url, item.source === "reg" ? "REG" : item.group === "bilingual" ? "CSB" : "CS");
   }
   $("datasetLinks").innerHTML = [...urls].map(([url, program]) =>
-    `<a class="dataset-link" href="${safe(url)}" target="_blank" rel="noopener">${icon("external")} PDF ต้นทาง${urls.size > 1 ? " · " + program : ""}</a>`,
+    `<a class="dataset-link" href="${safe(url)}" target="_blank" rel="noopener">${icon("external")} ${program === "REG" ? "ข้อมูลต้นทางใน REG" : "PDF ต้นทาง" + (urls.size > 1 ? " · " + program : "")}</a>`,
   ).join("");
   paintCohorts();
   const entries = new Map();
@@ -1691,8 +1867,12 @@ function paintCatalog() {
   const customOptions = custom.map(catalog => option(catalog.id, catalog.term + " · " + catalog.label, catalogId)).join("");
   $("catalog").innerHTML = officialOptions + (customOptions ? `<optgroup label="นำเข้าด้วยตนเอง">${customOptions}</optgroup>` : "");
   const source = current.archive ? "ข้อมูลย้อนหลัง · CS KMUTNB" :
-    current.url ? "ข้อมูลจาก CS KMUTNB" : current.localPdf ? "ข้อมูลจาก PDF" : "ข้อมูลที่นำเข้า";
-  $("term").textContent = `ภาคเรียน ${current.term} · ${source}`;
+    current.source === "reg" ? "ดึงจาก KMUTNB REG" :
+      current.url ? "ข้อมูลจาก CS KMUTNB" : current.localPdf ? "ข้อมูลจาก PDF" : "ข้อมูลที่นำเข้า";
+  const refreshed = current.source === "reg" && Number.isFinite(current.fetchedAt)
+    ? new Intl.DateTimeFormat("th-TH", { timeZone: "Asia/Bangkok", dateStyle: "short", timeStyle: "short" }).format(current.fetchedAt)
+    : "";
+  $("term").textContent = `ภาคเรียน ${current.term} · ${source}${refreshed ? " · ดึงเมื่อ " + refreshed : ""}`;
   refreshPlan();
   paintCourses();
 }
