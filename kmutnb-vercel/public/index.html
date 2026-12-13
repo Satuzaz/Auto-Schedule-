@@ -665,6 +665,40 @@ function withCohorts(catalog, section) {
   return section.cohorts ?? (fallback.length ? [fallback] : []);
 }
 
+function timetableKey(course, section) {
+  const times = section.meetings.map(({ day, start, end }) => [day, start, end].join("/")).sort();
+  return JSON.stringify([course.code, section.id, times]);
+}
+
+function regCatalogWithPdfGroups(catalog, catalogs) {
+  const matchingPdfs = catalogs.filter(source => source.term === catalog.term &&
+    (source.localPdf || /\.pdf(?:$|[?#])/i.test(source.url || "")));
+  const reference = new Map();
+  for (const source of matchingPdfs) {
+    for (const course of source.courses) {
+      for (const section of course.sections) {
+        if (!section.cohorts?.length) continue;
+        const key = timetableKey(course, section);
+        reference.set(key, mergeCohorts(reference.get(key) || [], section.cohorts));
+      }
+    }
+  }
+  if (!reference.size) return catalog;
+  const courses = catalog.courses.map(course => ({
+    ...course,
+    sections: course.sections.map(section => {
+      if (section.cohorts?.length) return section;
+      const evidence = reference.get(timetableKey(course, section));
+      if (!evidence) return section;
+      // A combined class sheet can name several groups without assigning an individual section.
+      const cohorts = evidence.filter(groups => groups.length === 1);
+      const pdfGroups = STUDENT_GROUPS.filter(group => evidence.some(groups => groups.includes(group)));
+      return { ...section, cohorts, pdfGroups };
+    }),
+  }));
+  return { ...catalog, courses };
+}
+
 function mergeCatalogCourses(catalogs) {
   const courses = new Map();
   for (const catalog of catalogs) {
@@ -689,20 +723,24 @@ function mergeCatalogCourses(catalogs) {
 
 function cohortPlan(catalogs, active, state) {
   const merged = mergeCatalogCourses(catalogs);
-  const available = STUDENT_GROUPS.filter(group => merged.some(course =>
+  const fromReg = active.source === "reg";
+  const available = fromReg ? STUDENT_GROUPS : STUDENT_GROUPS.filter(group => merged.some(course =>
     course.sections.some(section => section.cohorts.some(groups => groups.includes(group))),
   ));
   const native = STUDENT_GROUPS.filter(group => active.courses.some(course =>
     course.sections.some(section => withCohorts(active, section).some(groups => groups.includes(group))),
   ));
-  const groups = (state.cohorts ?? native).filter(group => available.includes(group));
+  const groups = (state.cohorts ?? (fromReg ? [] : native)).filter(group => available.includes(group));
   const hasUntagged = merged.some(course => course.sections.some(section => !section.cohorts.length));
-  const all = groups.length === available.length && (!available.length || !hasUntagged || state.includeAll);
-  const confirmed = (course, section, group) => state.confirmations?.[group]?.includes(sectionKey(course, section)) || false;
+  const all = fromReg ? state.cohorts === undefined || state.includeAll || groups.length === available.length
+    : groups.length === available.length && (!available.length || !hasUntagged || state.includeAll);
+  const confirmed = (course, section, group) => (!fromReg || !section.cohorts.length) &&
+    (state.confirmations?.[group]?.includes(sectionKey(course, section)) || false);
   const matches = (course, section) => all ||
     section.cohorts.some(set => set.length && set.every(group => groups.includes(group))) ||
     groups.some(group => confirmed(course, section, group));
-  const listed = section => all || section.cohorts.some(set => set.some(group => groups.includes(group)));
+  const listed = section => all || section.cohorts.some(set => set.some(group => groups.includes(group))) ||
+    (fromReg && groups.length === 1 && !section.cohorts.length);
   const courses = merged.flatMap(course => {
     const sections = course.sections.filter(section => listed(section) || matches(course, section));
     return sections.length ? [{ ...course, sections }] : [];
@@ -1115,6 +1153,14 @@ function cleanRegText(value) {
   return typeof value === "string" ? value.replace(/&nbsp;|\u00a0/gi, " ").trim() : "";
 }
 
+function regCohorts(row) {
+  // Accept standalone group labels only. Free-text remarks can describe exceptions.
+  const label = "(?:(?:CS\\d*\\s+)?DE[ -]*)?(?:RA|RB|RC|DA|DB|CSB|BPA|BPB)";
+  const groupList = new RegExp(`^(?:กลุ่ม(?:เรียน)?\\s*)?${label}(?:\\s*[/,+|]\\s*${label})*$`, "iu");
+  const groups = [row.program, row.classnote].map(cleanRegText).filter(text => groupList.test(text));
+  return studentGroupsIn(groups.join(" ")).map(group => [group]);
+}
+
 function regMeetings(row) {
   const teachers = Array.isArray(row.instructor)
     ? [...new Set(row.instructor.map(person =>
@@ -1161,10 +1207,10 @@ function parseRegRows(rows, year, term) {
     }
     if (!courses.has(code)) courses.set(code, { code, title, credits, sections: [] });
     const course = courses.get(code);
-    const section = { id, meetings, cohorts: [] };
-    if (!course.sections.some(prior => sectionKey(course, prior) === sectionKey(course, section))) {
-      course.sections.push(section);
-    }
+    const section = { id, meetings, cohorts: regCohorts(row) };
+    const prior = course.sections.find(candidate => sectionKey(course, candidate) === sectionKey(course, section));
+    if (prior) prior.cohorts = mergeCohorts(prior.cohorts, cohorts);
+    else course.sections.push(section);
   }
   return { courses: [...courses.values()].sort((a, b) => a.code.localeCompare(b.code)), missed };
 }
@@ -1582,6 +1628,7 @@ function teacherKey(name) {
 }
 
 function planningSources(current) {
+  if (current.source === "reg") return [regCatalogWithPdfGroups(current, allCatalogs())];
   if (!current.year || !PROGRAM_COHORTS[current.group]) return [current];
   const related = allCatalogs().filter(item => item.id !== current.id && item.year === current.year && item.term === current.term);
   const otherPrograms = Object.keys(PROGRAM_COHORTS).filter(group => group !== current.group);
@@ -1659,6 +1706,7 @@ function refreshPlan() {
 }
 
 function paintCohorts() {
+  const fromReg = catalogInUse().source === "reg";
   const hasGroups = plan.available.length > 0;
   const all = hasGroups && plan.all;
   const selected = code => plan.groups.includes(code) ? "checked" : "";
@@ -1670,6 +1718,9 @@ function paintCohorts() {
   $("allCohorts").indeterminate = Boolean(plan.groups.length && !all);
   const unresolved = plan.courses.filter(course => !course.sections.some(section => plan.matches(course, section))).length;
   const note = !hasGroups ? "ชุดข้อมูลนี้ยังไม่มีป้ายกำกับกลุ่มเรียน"
+    : fromReg && all ? "เลือก RB หรือกลุ่มของคุณเพื่อใช้เฉพาะเซกชันที่ยืนยันแล้ว"
+    : fromReg && plan.groups.length > 1 && (!plan.courses.length || unresolved) ? "เลือกทีละกลุ่มเพื่อยืนยันเซกชันที่ REG ไม่ระบุกลุ่ม"
+    : fromReg && unresolved ? `REG ยังไม่ระบุกลุ่มให้ ${unresolved} วิชา ติ๊กเซกชันจากแผนลงทะเบียน หรือเพิ่ม PDF ของเทอมนี้เพื่อเทียบกลุ่ม`
     : !plan.groups.length ? "เลือกกลุ่มเรียนเพื่อดูรายวิชา"
     : unresolved ? `${unresolved} วิชายังระบุตอนเรียนของกลุ่มที่เลือกไม่ได้ เปิดรายวิชาเพื่อยืนยันจากแผนของคุณ`
     : "";
@@ -1727,10 +1778,11 @@ function planOptions(course) {
   const sections = course.sections.map((section, index) => ({ section, index }))
     .filter(({ section }) => !plan.matches(course, section) || plan.confirmed(course, section, group));
   if (!sections.length) return "";
-  return `<div class="plan-options"><p>ยืนยันจากแผนของ ${group}</p>${sections.map(({ section, index }) => {
+  return `<div class="plan-options"><p>ยืนยันเซกชันจากแผนลงทะเบียนของ ${group}</p>${sections.map(({ section, index }) => {
     const first = section.meetings[0];
     const names = [...new Set(section.meetings.flatMap(meeting => meeting.teachers))].join(" / ");
-    const text = `Sec ${section.id} · ${DAY_SHORT[first.day]} ${formatTime(first.start)}${names ? " · " + names : ""}`;
+    const fromPdf = section.pdfGroups?.length ? " · PDF: " + section.pdfGroups.join(" / ") : "";
+    const text = `Sec ${section.id} · ${DAY_SHORT[first.day]} ${formatTime(first.start)}${names ? " · " + names : ""}${fromPdf}`;
     return `<label class="plan-choice"><input type="checkbox" data-plan-section="${index}" data-plan-course="${safe(course.code)}" ${plan.confirmed(course, section, group) ? "checked" : ""}> ${safe(text)}</label>`;
   }).join("")}</div>`;
 }
@@ -1770,9 +1822,10 @@ function bindPlanning() {
   });
   $("cohortOptions").addEventListener("change", event => {
     const key = event.target.dataset.cohort;
-    const groups = new Set(plan.groups);
+    const fromReg = catalogInUse().source === "reg";
+    const groups = new Set(fromReg && plan.all ? [] : plan.groups);
     choice().includeAll = !key && event.target.checked;
-    if (!key) choice().cohorts = event.target.checked ? [...plan.available] : [];
+    if (!key) choice().cohorts = !fromReg && event.target.checked ? [...plan.available] : [];
     else {
       if (event.target.checked) groups.add(key);
       else groups.delete(key);
@@ -2032,12 +2085,13 @@ function paintCourses() {
       </label><details data-key="${safe(key)}" ${openCourseDetails.has(key) ? "open" : ""}>
       <summary>${description ? safe(description) : allowed.length ? "เลือกอาจารย์ / เซกชัน" : "ยืนยันตอนเรียนจากแผน"}</summary>
       <div class="course-options">
+        ${!allowed.length ? planOptions(course) : ""}
         <label>อาจารย์<select data-pref="teacher" data-code="${safe(course.code)}">
           ${option("", "อาจารย์คนใดก็ได้", lock.teacher || "")}
           ${teachers.map(teacher => option(teacher, teacher, lock.teacher)).join("")}
         </select></label>
-        <label>เซกชัน<select data-pref="section" data-code="${safe(course.code)}">
-          ${option("", "เซกชันใดก็ได้", lock.section || "")}
+        <label>เซกชัน<select data-pref="section" data-code="${safe(course.code)}" ${sectionOptions.length ? "" : "disabled"}>
+          ${option("", sectionOptions.length ? "เซกชันใดก็ได้" : "รอยืนยันเซกชันจากแผน", lock.section || "")}
           ${sectionOptions.map(section => {
             const days = [...new Set(section.meetings.map(meeting => DAY_SHORT[meeting.day]))].join(" ");
             return option(section.id, `Sec ${section.id} · ${days} ${formatTime(section.meetings[0].start)}`, lock.section);
@@ -2046,7 +2100,7 @@ function paintCourses() {
             ? option(lock.section, `Sec ${lock.section} · นอกกลุ่มที่เลือก`, lock.section) : ""}
         </select></label>
         ${lock.section ? paintSectionTimes(course, lock.section) : ""}
-        ${planOptions(course)}
+        ${allowed.length ? planOptions(course) : ""}
       </div></details></article>`;
   }).join("") || `<p class="small-empty">${plan.courses.length ? "ไม่มีวิชาที่ตรงกับคำค้น" : catalogInUse().source === "reg" ? "ไม่มีรายวิชาที่ตรงกับแผนในชุด REG นี้" : "ไม่มีรายวิชาในกลุ่มที่เลือก"}</p>`;
 }
