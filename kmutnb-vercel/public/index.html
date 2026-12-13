@@ -124,6 +124,9 @@ select { min-height: 37px; font-size: .89rem; }
 .check-tile:has(input:checked) { background: #eaf4e8; border-color: #c4d7c6; color: var(--green-dark); }
 .check-tile:has(input:disabled) { opacity: .56; cursor: default; }
 .check-tile input,.teacher-card input,.plan-choice input { accent-color: var(--green); width: 16px; height: 16px; margin: 0; flex: none; cursor: pointer; }
+.curriculum-tile input { appearance: none; padding: 0; border-radius: 3px; border-color: var(--muted); }
+.curriculum-tile input:checked { border: 4px solid var(--green); background: #f4fcf2; }
+#studyPlanSource { margin-top: 5px; }
 .cohort-note { color: var(--muted); font-size: .81rem; margin-top: 6px; }
 .cohort-note:empty { display: none; }
 .plan-options { display: grid; gap: 4px; margin: 7px 0 4px; border-top: 1px solid var(--line); padding-top: 7px; }
@@ -308,13 +311,19 @@ details.sync-section[open] summary { margin-bottom: 7px; }
       <section class="panel settings-panel">
         <div class="section-title"><span class="section-icon" data-icon="sliders"></span><h2>เงื่อนไขการจัดตาราง</h2><button class="text-button reset" id="reset">ล้างตัวกรอง</button></div>
         <fieldset><legend>วันที่อยากเว้น</legend><div class="days" id="offDays"></div></fieldset>
+        <fieldset><legend>ช่วงเวลาที่อยากเรียน</legend>
+          <div class="cohort-options" id="studyWindows">
+            <label class="check-tile"><input type="checkbox" value="regular"> ช่วงปกติ 08:00–18:00</label>
+            <label class="check-tile"><input type="checkbox" value="evening"> ช่วงค่ำ 18:00–22:00</label>
+          </div>
+        </fieldset>
         <details id="timeFilter" class="time-filter">
           <summary><span data-icon="lock"></span><strong>ล็อกช่วงเวลา</strong><span id="timeBlockCount" class="counter" hidden></span></summary>
           <p class="time-help">กันช่วงที่ไม่สะดวกเรียน เลือกวันหรือใช้เวลาเดียวกันทุกวันได้</p>
           <form id="timeBlockForm" class="time-fields">
             <label>วัน<select id="timeBlockDay"></select></label>
-            <label>ตั้งแต่<input id="timeBlockStart" type="time" value="12:00" required></label>
-            <label>ถึง<input id="timeBlockEnd" type="time" value="13:00" required></label>
+            <label>ตั้งแต่ (24 ชม.)<input id="timeBlockStart" type="text" value="12:00" maxlength="5" placeholder="08:00" required></label>
+            <label>ถึง (24 ชม.)<input id="timeBlockEnd" type="text" value="13:00" maxlength="5" placeholder="18:00" required></label>
             <button class="button" type="submit">เพิ่มช่วงที่ล็อก</button>
           </form>
           <p id="timeBlockError" class="error" role="alert"></p>
@@ -328,6 +337,27 @@ details.sync-section[open] summary { margin-bottom: 7px; }
         <div class="section-title"><span class="section-icon" data-icon="book"></span><h2>รายวิชา</h2><span id="selectedCount" class="counter"></span></div>
         <label class="sr" for="catalog">ชั้นปีและโครงการ</label><select id="catalog"></select>
         <button id="openSyncFromCourses" class="button sync-entry"><span data-icon="download"></span> ดึงขบวนวิชาจากเว็บ / PDF</button>
+        <div id="studyPlanFilters" hidden>
+          <fieldset class="cohort-filter">
+            <legend>หลักสูตร</legend>
+            <div class="cohort-options" id="curriculumOptions">
+              <label class="check-tile curriculum-tile"><input type="radio" name="curriculum" value="2564"> ปี 2564</label>
+              <label class="check-tile curriculum-tile"><input type="radio" name="curriculum" value="2569"> ปี 2569</label>
+            </div>
+          </fieldset>
+          <fieldset class="cohort-filter">
+            <legend>ชั้นปีตามแผนการศึกษา</legend>
+            <div class="cohort-options" id="studyYearOptions">
+              <label class="check-tile"><input type="checkbox" id="allStudyYears"> ทุกวิชา</label>
+              <label class="check-tile"><input type="checkbox" value="1"> ปี 1</label>
+              <label class="check-tile"><input type="checkbox" value="2"> ปี 2</label>
+              <label class="check-tile"><input type="checkbox" value="3"> ปี 3</label>
+              <label class="check-tile"><input type="checkbox" value="4"> ปี 4</label>
+            </div>
+            <p id="studyPlanNote" class="cohort-note"></p>
+            <a id="studyPlanSource" class="dataset-link" target="_blank" rel="noopener">แผนการศึกษาของภาควิชา</a>
+          </fieldset>
+        </div>
         <fieldset class="cohort-filter">
           <legend>กลุ่มเรียน</legend>
           <div id="cohortOptions" class="cohort-options"></div>
@@ -731,7 +761,7 @@ function measure(choices, dayCount, sort) {
 }
 
 function findSchedules(courses, preferences, budget = 200000) {
-  const { off, target, sort, locks, blockedTimes = [], sectionAllowed = () => true, excludedTeachers = new Set(), teacherKey = name => name } = preferences;
+  const { off, target, sort, locks, blockedTimes = [], studyWindow, sectionAllowed = () => true, excludedTeachers = new Set(), teacherKey = name => name } = preferences;
   const options = courses.map(course => {
     const { teacher, section } = locks[course.code] || {};
     const sections = course.sections.filter(candidate =>
@@ -743,6 +773,7 @@ function findSchedules(courses, preferences, budget = 200000) {
           ? !meeting.teachers.some(teacher => excludedTeachers.has(teacherKey(teacher)))
           : !excludedTeachers.has(UNKNOWN_TEACHER)) &&
         !off.includes(meeting.day) &&
+        (!studyWindow || (studyWindow.start <= meeting.start && meeting.end <= studyWindow.end)) &&
         !timeIsBlocked(meeting, blockedTimes) &&
         !candidate.meetings.slice(0, index).some(prior => overlaps(meeting, prior))
       )
@@ -1218,6 +1249,60 @@ function bindRegSearch() {
   });
 }
 
+const STUDY_YEARS = [1, 2, 3, 4];
+const STUDY_PLANS = {
+  2564: {
+    url: "https://cs.kmutnb.ac.th/pdf/course_bachelor3.pdf",
+    // English I and II follow the Year 2 offerings published by the department.
+    required: {
+      1: { 1: "040203101 040613100 040613103 040613201", 2: "040503011 040613104 040613203 040613301 040613303 040613501" },
+      2: { 1: "040613105 040613204 040613205 040613302 080103001", 2: "040613206 040613306 040613502 040613601 040613701 080103002" },
+      3: { 2: "040003004 040613130", 3: "040613131" },
+      4: { 1: "040613141 040613132", 2: "040613142" },
+    },
+    electiveTerms: ["2/1", "3/1", "3/2", "4/1"],
+    electives: `040613111 040613112 040613151 040613152 040613153 040613207
+      040613304 040613305 040613307 040613308 040613411 040613412 040613421
+      040613503 040613504 040613505 040613506 040613602 040613603 040613604 040613605
+      040613702 040613703 040613704 040613705 040613706 040613707
+      040613801 040613802 040613803 040613804 040613805 040613806
+      040613901 040613902 040613903 040613904 040613905`,
+    languageElectives: "080103030 080103032 080103034 080103035",
+  },
+  2569: {
+    url: "https://cs.kmutnb.ac.th/pdf/course_bachelor3_2569.pdf",
+    required: {
+      1: { 1: "040203101 040613100 040613103 040613201 080303701", 2: "040613104 040613212 040613501 080203914" },
+      2: { 1: "040613106 040613204 040613301 040613502 080103001", 2: "040503011 040613208 040613302 040613411 040613601 080103002" },
+      3: { 1: "040613306 040613711", 2: "040613307 040613130", 3: "040613161 040613131" },
+      4: { 1: "040613141 040613132", 2: "040613142" },
+    },
+    electiveTerms: ["1/2", "2/1", "3/1", "3/2", "4/1", "4/2"],
+    electives: `040613181 040613182 040613151 040613152 040613153 040613206
+      040613210 040613211 040613303 040613304 040613305 040613308
+      040613412 040613415 040613416 040613421 040613503 040613504 040613505 040613506
+      040613602 040613604 040613605 040613702 040613703 040613705 040613706 040613707
+      040613801 040613802 040613804 040613805 040613807 040613901 040613902 040613903
+      040613904 040613905 040613906 040613907 040613908`,
+  },
+};
+
+function studyPlanCourses(curriculum, years, term) {
+  const { required, electiveTerms, electives, languageElectives } = STUDY_PLANS[curriculum];
+  const core = new Set();
+  const optional = new Set();
+  for (const year of years) {
+    for (const code of (required[year]?.[term] || "").split(/\s+/).filter(Boolean)) core.add(code);
+  }
+  if (years.some(year => electiveTerms.includes(year + "/" + term))) {
+    for (const code of electives.split(/\s+/)) optional.add(code);
+  }
+  if (languageElectives && years.includes(3) && ["1", "2"].includes(term)) {
+    for (const code of languageElectives.split(" ")) optional.add(code);
+  }
+  return { core, optional };
+}
+
 const DEPARTMENT = "https://cs.kmutnb.ac.th";
 const TERM_PATH = /^\/course_([1-3])_(25\d{2})\.jsp$/i;
 const PDF_PATH = /^\/upload\/([1-3])-(25\d{2})\/(csb?)\/([^/]+\.pdf)$/i;
@@ -1508,10 +1593,38 @@ function checkedCourses() {
   return plan.courses.filter(course => selected.includes(course.code));
 }
 
+function applyStudyPlan(current) {
+  const isReg = current.source === "reg";
+  $("studyPlanFilters").hidden = !isReg;
+  plan.studyElectives = new Set();
+  if (!isReg) return;
+
+  const selection = choice();
+  const years = STUDY_YEARS.filter(year => selection.studyYears?.includes(year));
+  const curriculum = selection.curriculum === "2569" ? "2569" : "2564";
+  for (const input of $("curriculumOptions").querySelectorAll("input")) input.checked = input.value === curriculum;
+  for (const input of $("studyYearOptions").querySelectorAll("input[value]")) input.checked = years.includes(Number(input.value));
+  $("allStudyYears").checked = !years.length;
+  $("studyPlanSource").href = STUDY_PLANS[curriculum].url;
+  $("studyPlanNote").textContent = years.length
+    ? "แสดงวิชาที่เปิดในชุด REG นี้ตามแผนเทอมที่เลือก วิชาเลือกเสรีให้ดูในทุกวิชา"
+    : "ติ๊กชั้นปีเพื่อกรองรายวิชาตามแผนของเทอมนี้";
+  if (!years.length) return;
+
+  const { core, optional } = studyPlanCourses(curriculum, years, current.term.split("/")[0]);
+  const original = plan.courses;
+  plan.studyElectives = new Set([...optional].filter(code => !core.has(code)));
+  plan.courses = [
+    ...original.filter(course => core.has(course.code)),
+    ...original.filter(course => plan.studyElectives.has(course.code)),
+  ];
+}
+
 function refreshPlan() {
   const current = catalogInUse();
   const sources = planningSources(current);
   plan = cohortPlan(sources, current, choice());
+  applyStudyPlan(current);
   const urls = new Map();
   for (const item of sources) {
     if (item.url && (plan.all || item.courses.some(course => course.sections.some(section =>
@@ -1645,6 +1758,16 @@ function bindPlanning() {
   for (const profile of JSON.parse($("staffData").textContent)) {
     for (const alias of [profile.id, profile.first, profile.name]) staffProfiles.set(teacherNameKey(alias), profile);
   }
+  $("studyPlanFilters").addEventListener("change", event => {
+    const input = event.target;
+    if (input.name === "curriculum") choice().curriculum = input.value;
+    else if (input.id === "allStudyYears") choice().studyYears = [];
+    else choice().studyYears = [...$("studyYearOptions").querySelectorAll("input[value]:checked")]
+      .map(year => Number(year.value));
+    refreshPlan();
+    paintCourses();
+    calculate();
+  });
   $("cohortOptions").addEventListener("change", event => {
     const key = event.target.dataset.cohort;
     const groups = new Set(plan.groups);
@@ -1741,6 +1864,7 @@ const preferences = {
   target: [4, 5].includes(saved.target) ? saved.target : 0,
   sort: ["days", "gaps", "late"].includes(saved.sort) ? saved.sort : "days",
   blockedTimes: Array.isArray(saved.blockedTimes) ? saved.blockedTimes.filter(validTimeBlock) : [],
+  studyWindows: ["regular", "evening"].filter(value => Array.isArray(saved.studyWindows) && saved.studyWindows.includes(value)),
 };
 const openCourseDetails = new Set();
 let result = null;
@@ -1815,11 +1939,11 @@ function bindTimeBlocks() {
     event.preventDefault();
     const block = {
       day: Number($("timeBlockDay").value),
-      start: toMinutes($("timeBlockStart").value),
-      end: toMinutes($("timeBlockEnd").value),
+      start: toMinutes($("timeBlockStart").value.trim()),
+      end: toMinutes($("timeBlockEnd").value.trim()),
     };
     if (!validTimeBlock(block)) {
-      $("timeBlockError").textContent = "กรอกเวลาเริ่มและเวลาสิ้นสุด โดยเวลาเริ่มต้องมาก่อน";
+      $("timeBlockError").textContent = "กรอกเวลาแบบ 24 ชั่วโมง เช่น 08:00 โดยเวลาเริ่มต้องมาก่อน";
       return;
     }
     if (preferences.blockedTimes.some(item =>
@@ -1846,6 +1970,9 @@ function bindTimeBlocks() {
 }
 
 function paintFilters() {
+  for (const input of $("studyWindows").querySelectorAll("input")) {
+    input.checked = preferences.studyWindows.includes(input.value);
+  }
   for (const button of $("offDays").querySelectorAll("button")) {
     button.setAttribute("aria-pressed", preferences.off.includes(Number(button.dataset.day)));
   }
@@ -1898,9 +2025,10 @@ function paintCourses() {
     const sectionOptions = [...new Map(allowed.map(section => [section.id, section])).values()];
     const description = [lock.teacher, lock.section && `Sec ${lock.section}`].filter(Boolean).join(" · ");
     const sectionLabel = allowed.length ? `${allowed.length} เซกชัน` : "รอยืนยันเซกชัน";
+    const electiveLabel = plan.studyElectives.has(course.code) ? " · วิชาเลือก" : "";
     return `<article class="course"><label class="course-entry">
       <input type="checkbox" data-course="${safe(course.code)}" ${chosen ? "checked" : ""}>
-      <span><strong>${safe(course.title)}</strong><small>${safe(course.code)} · ${course.credits} หน่วยกิต · ${sectionLabel}</small></span>
+      <span><strong>${safe(course.title)}</strong><small>${safe(course.code)} · ${course.credits} หน่วยกิต · ${sectionLabel}${electiveLabel}</small></span>
       </label><details data-key="${safe(key)}" ${openCourseDetails.has(key) ? "open" : ""}>
       <summary>${description ? safe(description) : allowed.length ? "เลือกอาจารย์ / เซกชัน" : "ยืนยันตอนเรียนจากแผน"}</summary>
       <div class="course-options">
@@ -1920,7 +2048,7 @@ function paintCourses() {
         ${lock.section ? paintSectionTimes(course, lock.section) : ""}
         ${planOptions(course)}
       </div></details></article>`;
-  }).join("") || `<p class="small-empty">${plan.courses.length ? "ไม่มีวิชาที่ตรงกับคำค้น" : "ไม่มีรายวิชาในกลุ่มที่เลือก"} </p>`;
+  }).join("") || `<p class="small-empty">${plan.courses.length ? "ไม่มีวิชาที่ตรงกับคำค้น" : catalogInUse().source === "reg" ? "ไม่มีรายวิชาที่ตรงกับแผนในชุด REG นี้" : "ไม่มีรายวิชาในกลุ่มที่เลือก"}</p>`;
 }
 
 function paintSectionTimes(course, id) {
@@ -1942,8 +2070,13 @@ function calculate(persistChanges = true) {
 }
 
 function planningPreferences() {
+  const { studyWindows } = preferences;
   return {
     ...preferences,
+    studyWindow: studyWindows.length ? {
+      start: studyWindows.includes("regular") ? 8 * 60 : 18 * 60,
+      end: studyWindows.includes("evening") ? 22 * 60 : 18 * 60,
+    } : null,
     locks: choice().locks,
     sectionAllowed: plan.matches,
     excludedTeachers: teacherExcluded(),
@@ -1962,6 +2095,7 @@ function paintResults() {
     $("resultsStatus").textContent = "ยังไม่ได้เลือกวิชา";
     $("resultContent").innerHTML = plan.courses.length
       ? emptyState("เลือกวิชาเพื่อเริ่มจัดตาราง", "ติ๊กวิชาที่ต้องเรียนในรายการรายวิชา แล้วตารางจะปรับตามที่เลือก")
+      : catalogInUse().source === "reg" ? emptyState("ไม่มีวิชาตรงตัวกรอง", "ลองเปลี่ยนชั้นปีหรือหลักสูตร หรือกดทุกวิชาเพื่อดูข้อมูลที่ REG ส่งมา")
       : emptyState("เลือกกลุ่มเรียนเพื่อจัดตาราง", "ติ๊กกลุ่มเรียนอย่างน้อยหนึ่งกลุ่มในส่วนรายวิชา");
     return;
   }
@@ -1985,6 +2119,7 @@ function paintResults() {
     const actions = [
       preferences.target && '<button class="button" data-action="unset-target">ยกเลิกเงื่อนไขจำนวนวัน</button>',
       preferences.off.length && '<button class="button" data-action="unset-off">อนุญาตให้เรียนทุกวัน</button>',
+      preferences.studyWindows.length && '<button class="button" data-action="unset-study-window">ยกเลิกตัวกรองเวลาเรียน</button>',
       preferences.blockedTimes.length && '<button class="button" data-action="unset-time">ปลดล็อกช่วงเวลาทั้งหมด</button>',
       teacherExcluded().size && '<a class="button" href="#teachers">แก้ตัวกรองอาจารย์</a>',
       courses.some(course => {
@@ -2108,6 +2243,10 @@ function bind() {
     paintFilters();
     calculate();
   });
+  $("studyWindows").addEventListener("change", () => {
+    preferences.studyWindows = [...$("studyWindows").querySelectorAll("input:checked")].map(input => input.value);
+    calculate();
+  });
   $("targetDays").addEventListener("click", event => {
     const button = event.target.closest("button[data-target]");
     if (!button) return;
@@ -2120,12 +2259,14 @@ function bind() {
     calculate();
   });
   $("reset").addEventListener("click", () => {
-    Object.assign(preferences, { off: [], target: 0, sort: "days", blockedTimes: [] });
+    Object.assign(preferences, { off: [], target: 0, sort: "days", blockedTimes: [], studyWindows: [] });
     $("timeBlockError").textContent = "";
     choice().locks = {};
     delete choice().cohorts;
     delete choice().includeAll;
     delete choice().excludedTeachers;
+    delete choice().studyYears;
+    delete choice().curriculum;
     paintFilters();
     refreshPlan();
     paintCourses();
@@ -2197,6 +2338,7 @@ function bind() {
     } else if (button.dataset.action) {
       if (button.dataset.action === "unset-target") preferences.target = 0;
       if (button.dataset.action === "unset-off") preferences.off = [];
+      if (button.dataset.action === "unset-study-window") preferences.studyWindows = [];
       if (button.dataset.action === "unset-time") preferences.blockedTimes = [];
       if (button.dataset.action === "unset-locks") {
         choice().locks = {};
